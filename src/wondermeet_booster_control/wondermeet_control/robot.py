@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 from .config import Config
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .head import HeadReader
     from .kick import KickFeeder
 
 LOG = logging.getLogger("wondermeet.robot")
@@ -35,6 +36,10 @@ KICK_COOLDOWN_S = 3.0
 STATE_SETTLE_TIMEOUT_S = 12.0
 KICK_POWER = {"kick": 0.5, "power-kick": 1.0}
 BODY_VISUAL_KICK_V1 = 14  # BodyControl.kVisualKickV1
+
+# 头部俯仰（Head_Pitch 关节）；负值抬头、正值低头，限位来自 robot_config.yaml。
+HEAD_PITCH_MIN = -0.2967
+HEAD_PITCH_MAX = 0.7505
 
 DIRECTION_VECTORS = {
     "forward": (1.0, 0.0, 0.0),
@@ -78,6 +83,7 @@ class Robot:
         self._sdk = None
         self._connected = False
         self._kick_feeder: Optional["KickFeeder"] = None
+        self._head_reader: Optional["HeadReader"] = None
         self._last_kick_at = 0.0
 
     # ---------- connection ----------
@@ -294,6 +300,42 @@ class Robot:
         elif name in KICK_POWER:
             self._kick(KICK_POWER[name])
         return {"action": name, "robot": self._require_status()}
+
+    # ---------- head ----------
+    def head(self, pitch: float) -> Dict[str, Any]:
+        """Move the head pitch to an absolute angle (radians).
+
+        The SDK only takes a target plus a duration, so the current head pose is
+        read from ``/joint_states`` first: yaw is kept as-is and the duration is
+        derived from the distance (the head moves at roughly 0.5 rad/s).
+        """
+        try:
+            pitch = float(pitch)
+        except (TypeError, ValueError):
+            raise RobotError("bad_pitch", f"head pitch {pitch!r} is not a number")
+        if abs(pitch) > 3.0:  # 明显是乱值，夹到限位也没意义
+            raise RobotError("bad_pitch", f"head pitch {pitch} is not a plausible angle")
+        st = self._require_status()
+        if st["mode_id"] == 0:
+            raise RobotError("state_not_allowed", "head control needs a powered mode (robot is damping)", st)
+        self._guard_motion("head")
+        target = max(HEAD_PITCH_MIN, min(HEAD_PITCH_MAX, pitch))  # 机械限位，超出就夹住
+        current_pitch, current_yaw = self._head().refresh(0.4)
+        yaw = 0.0 if current_yaw is None else current_yaw
+        delta = abs(target - (current_pitch if current_pitch is not None else 0.0))
+        duration_ms = int(min(3000, max(400, delta / 0.5 * 1000)))
+        self._client_attr("RotateHeadWithTime")(target, yaw, duration_ms)
+        return {
+            "head": {"pitch": round(target, 3), "yaw": round(yaw, 3), "duration_ms": duration_ms},
+            "robot": st,
+        }
+
+    def _head(self) -> "HeadReader":
+        if self._head_reader is None:
+            from .head import HeadReader
+
+            self._head_reader = HeadReader()
+        return self._head_reader
 
     # ---------- kick ----------
     def _kick(self, power: float) -> None:

@@ -15,7 +15,10 @@ from .config import Config
 CONTROL_SCHEMA = "wondermeet.control.v1"
 DIRECTIONS = ("forward", "backward", "left", "right", "turn_left", "turn_right")
 ROBOT_STATES = ("lock", "stand", "unlock", "crouch", "soccer")
-COMMAND_ACTIONS = ("move", "state", "stop", "action")
+COMMAND_ACTIONS = ("move", "state", "stop", "action", "head")
+# 头部俯仰限位（rad），与 robot_config.yaml 的 Head_pitch 一致；负=抬头，正=低头。
+HEAD_PITCH_MIN = -0.2967
+HEAD_PITCH_MAX = 0.7505
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
@@ -105,6 +108,7 @@ class Command:
     direction: Optional[str] = None
     state: Optional[str] = None
     action_id: Optional[str] = None
+    pitch: Optional[float] = None
     speed: str = "default"
     schema: str = CONTROL_SCHEMA
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -184,6 +188,7 @@ def validate_command(
     direction = command.get("direction")
     state = command.get("state")
     action_id = command.get("action_id")
+    pitch = command.get("pitch")
     speed = command.get("speed", "default")
 
     if action == "move":
@@ -197,6 +202,11 @@ def validate_command(
     elif action == "action":
         if not isinstance(action_id, str) or not ACTION_ID_RE.match(action_id):
             raise _bad("bad_action", f"action_id {action_id!r} is not valid", sid, seq)
+    elif action == "head":
+        if isinstance(pitch, bool) or not isinstance(pitch, (int, float)):
+            raise _bad("bad_pitch", f"pitch {pitch!r} must be a number", sid, seq)
+        if not (HEAD_PITCH_MIN - 1.0 <= float(pitch) <= HEAD_PITCH_MAX + 1.0):
+            raise _bad("bad_pitch", f"pitch {pitch} is not a plausible head angle", sid, seq)
 
     cmd = Command(
         action=action,
@@ -207,6 +217,7 @@ def validate_command(
         direction=direction if action == "move" else None,
         state=state if action == "state" else None,
         action_id=action_id if action == "action" else None,
+        pitch=max(HEAD_PITCH_MIN, min(HEAD_PITCH_MAX, float(pitch))) if action == "head" else None,
         speed="default",
         raw=command,
     )

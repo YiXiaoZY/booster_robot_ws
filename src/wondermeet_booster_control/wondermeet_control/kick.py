@@ -60,13 +60,12 @@ class KickFeeder:
         if AGENT_DIST_PACKAGES not in sys.path:
             sys.path.append(AGENT_DIST_PACKAGES)
 
-        import rclpy  # lazy import: only the bridge process needs ROS
         from brain.msg import Kick
         from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-        if not rclpy.ok():
-            rclpy.init(args=None)
-        self._node = rclpy.create_node("wondermeet_kick_feeder")
+        from .rosnode import get_node
+
+        self._node = get_node()
         qos = QoSProfile(
             depth=10,
             reliability=ReliabilityPolicy.RELIABLE,
