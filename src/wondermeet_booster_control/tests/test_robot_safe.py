@@ -215,7 +215,7 @@ class SoccerKickTest(unittest.TestCase):
         robot = self.soccer_robot(mode=4)
         robot.action("kick")
         feeds = [c for c in robot._kick_feeder.calls if c[0] == "feed"]
-        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 0.5), (1.5, 0.5)])
+        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 0.5), (3.5, 0.5)])
         self.assertIn(("VisualKick", (True,)), robot._client.calls)
         self.assertIn(("VisualKick", (False,)), robot._client.calls)
 
@@ -223,7 +223,7 @@ class SoccerKickTest(unittest.TestCase):
         robot = self.soccer_robot(mode=4)
         robot.action("power-kick")
         feeds = [c for c in robot._kick_feeder.calls if c[0] == "feed"]
-        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 1.0), (1.5, 1.0)])
+        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 1.0), (3.5, 1.0)])
 
 
 if __name__ == "__main__":

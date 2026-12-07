@@ -26,12 +26,12 @@ TARGET_MODE = {
     "soccer": "kSoccer",
 }
 
-# 踢球动作的球目标、时序与冷却。实测：先喂 0.4s 球位置、再开 VisualKick V1、
-# 持续喂 1.5s，机器人在约 0.7s 内完成一次摆腿并站稳；两次触发间隔过短会让
-# motion 来不及回位，所以加 2s 冷却。
+# 踢球动作的球目标、时序与冷却。实测：先喂 0.4s 球位置、再开 VisualKick V1，
+# motion 从 V2 体控切到 V1 需要约 1.2s；切换完成后控制器才真正摆腿（约 1.5s）。
+# 因此开踢后要持续喂 3.5s（覆盖 1.2s 切换 + 摆腿），中间断球会立刻退回静止。
 KICK_FEED_BEFORE_S = 0.4
-KICK_FEED_DURING_S = 1.5
-KICK_COOLDOWN_S = 2.0
+KICK_FEED_DURING_S = 3.5
+KICK_COOLDOWN_S = 3.0
 STATE_SETTLE_TIMEOUT_S = 12.0
 KICK_POWER = {"kick": 0.5, "power-kick": 1.0}
 BODY_VISUAL_KICK_V1 = 14  # BodyControl.kVisualKickV1
