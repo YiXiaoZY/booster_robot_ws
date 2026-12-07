@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from .config import Config
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .kick import KickFeeder
 
 LOG = logging.getLogger("wondermeet.robot")
 
@@ -20,7 +23,18 @@ TARGET_MODE = {
     "lock": "kDamping",
     "stand": "kPrepare",
     "unlock": "kWalking",
+    "soccer": "kSoccer",
 }
+
+# 踢球动作的球目标、时序与冷却。实测：先喂 0.4s 球位置、再开 VisualKick V1、
+# 持续喂 1.5s，机器人在约 0.7s 内完成一次摆腿并站稳；两次触发间隔过短会让
+# motion 来不及回位，所以加 2s 冷却。
+KICK_FEED_BEFORE_S = 0.4
+KICK_FEED_DURING_S = 1.5
+KICK_COOLDOWN_S = 2.0
+STATE_SETTLE_TIMEOUT_S = 12.0
+KICK_POWER = {"kick": 0.5, "power-kick": 1.0}
+BODY_VISUAL_KICK_V1 = 14  # BodyControl.kVisualKickV1
 
 DIRECTION_VECTORS = {
     "forward": (1.0, 0.0, 0.0),
@@ -63,6 +77,8 @@ class Robot:
         self._client = client
         self._sdk = None
         self._connected = False
+        self._kick_feeder: Optional["KickFeeder"] = None
+        self._last_kick_at = 0.0
 
     # ---------- connection ----------
     def connect(self) -> None:
@@ -152,16 +168,18 @@ class Robot:
         return self.move(vx, vy, vyaw)
 
     def stop(self) -> Dict[str, Any]:
-        """零速 + 取消手势。非行走模式直接 no-op，避免在阻尼/准备态产生意外动作。
+        """零速 + 取消手势/踢球。非行走模式直接 no-op，避免在阻尼/准备态产生意外动作。
 
-        安全动作，不受 safe_mode 限制：行走中收到 stop/超时看门狗时永远允许急停。
-        平台急停/松手都会走到这里，因此同时关闭 handshake/wave，避免动作一直挂着。
+        安全动作，不受 safe_mode 限制：行走/足球模式下收到 stop/超时看门狗时永远允许急停。
+        平台急停/松手都会走到这里，因此同时关闭 handshake/wave 和踢球，避免动作一直挂着。
         """
         st = self._require_status()
         try:
             self.cancel_gesture()
         except Exception as exc:  # noqa: BLE001 - 取消手势失败不应阻塞急停
             LOG.debug("cancel_gesture failed: %s", exc)
+        if st["body_id"] == BODY_VISUAL_KICK_V1 or st["mode_id"] == 4:
+            self._visual_kick(False, quiet=True)
         if st["mode_id"] != 2:
             return {"stopped": False, "reason": "not_walking", "state": st}
         self._client_attr("MoveCommand")(0.0, 0.0, 0.0)
@@ -200,22 +218,52 @@ class Robot:
                 "refusing to damp while walking (would fall); stop/stand first",
                 st,
             )
-        if name == "unlock" and st["mode_id"] != 1:
-            raise RobotError("state_not_allowed", f"unlock requires kPrepare, now {st['mode']}", st)
+        if name == "unlock" and st["mode_id"] not in (1, 4):
+            raise RobotError(
+                "state_not_allowed",
+                f"unlock requires kPrepare or kSoccer, now {st['mode']}",
+                st,
+            )
+        if name == "soccer" and st["mode_id"] not in (2, 4):
+            raise RobotError(
+                "state_not_allowed",
+                f"soccer requires kWalking, now {st['mode']}",
+                st,
+            )
         self._guard_motion(f"state:{name}")
         mode_enum = getattr(self._sdk, "RobotMode", None)
         mode = getattr(mode_enum, target) if mode_enum is not None else target
         fn = self._client_attr("ChangeMode")
         fn(mode)
-        return {"state": name, "robot": self._require_status()}
+        target_id = {v: k for k, v in MODE_NAMES.items()}.get(target, -1)
+        settled = self._wait_mode(target_id, STATE_SETTLE_TIMEOUT_S)
+        if settled["mode_id"] != target_id:
+            raise RobotError(
+                "state_timeout",
+                f"mode did not reach {target} within {STATE_SETTLE_TIMEOUT_S:.0f}s",
+                settled,
+            )
+        return {"state": name, "robot": settled}
+
+    def _wait_mode(self, mode_id: int, timeout: float) -> Dict[str, Any]:
+        """ChangeMode 是异步的：kWalking→kSoccer 要等体控切换完成，否则紧接着的踢球会被拒。"""
+        deadline = time.time() + timeout
+        st = self._require_status()
+        while time.time() < deadline:
+            if st["mode_id"] == mode_id:
+                return st
+            time.sleep(0.1)
+            st = self._require_status()
+        return st
 
     def action(self, name: str) -> Dict[str, Any]:
         allowed_modes = {
             "get-up": {0},
             "handshake": {2},
             "wave": {2},
-            "kick": {2},
-            "cancel": {0, 1, 2},
+            "kick": {4},
+            "power-kick": {4},
+            "cancel": {0, 1, 2, 4},
         }
         if name not in allowed_modes:
             raise RobotError("unknown_action", f"unknown action {name!r}")
@@ -243,15 +291,61 @@ class Robot:
         elif name == "wave":
             self.cancel_gesture()
             self._client_attr("WaveHand")(self._hand_open())
-        elif name == "kick":
-            try:
-                self._client_attr("Shoot")()
-            except RuntimeError as exc:
-                raise RobotError(
-                    "action_unsupported",
-                    f"Shoot refused by robot ({exc}); K1 walking mode does not support kick",
-                ) from exc
+        elif name in KICK_POWER:
+            self._kick(KICK_POWER[name])
         return {"action": name, "robot": self._require_status()}
+
+    # ---------- kick ----------
+    def _kick(self, power: float) -> None:
+        """喂假球目标 + 开视觉踢球 V1，等一脚摆完再关。
+
+        K1 没有独立踢球体控：Shoot() 会被 motion 以 501 拒绝（RobocupMode 未注册
+        kShoot）。视觉踢球体控只吃 /kick_ball 上的球位置消息，不需要相机真的看到
+        球，因此这里用合成球目标驱动，动作幅度由 power 决定。
+        """
+        now = time.time()
+        if now - self._last_kick_at < KICK_COOLDOWN_S:
+            raise RobotError("action_cooldown", "kick cooling down, wait 2s")
+        feeder = self._feeder()
+        try:
+            feeder.ensure()
+        except Exception as exc:  # noqa: BLE001 - 缺 agent 库/ROS 环境时给出可读错误
+            raise RobotError("kick_unavailable", f"kick feeder unavailable: {exc}") from exc
+        st = self._require_status()
+        if st["body_id"] == BODY_VISUAL_KICK_V1:  # 上次异常中断可能残留体控
+            self._visual_kick(False, quiet=True)
+        try:
+            feeder.feed(KICK_FEED_BEFORE_S, power)
+            self._visual_kick(True)
+            self._last_kick_at = time.time()
+            feeder.feed(KICK_FEED_DURING_S, power)
+        finally:
+            self._visual_kick(False, quiet=True)
+
+    def _feeder(self) -> "KickFeeder":
+        if self._kick_feeder is None:
+            from .kick import KickFeeder
+
+            self._kick_feeder = KickFeeder()
+        return self._kick_feeder
+
+    def _visual_kick(self, start: bool, quiet: bool = False) -> None:
+        version = getattr(self._sdk, "VisualKickVersion", None)
+        ver = getattr(version, "kV1", None) if version is not None else None
+        try:
+            fn = self._client_attr("VisualKick")
+            if ver is None:
+                fn(start)
+            else:
+                fn(start, ver)
+        except RobotError:
+            if not quiet:
+                raise
+        except Exception as exc:  # noqa: BLE001 - 停止失败时不要吞掉真正的错误路径
+            if quiet:
+                LOG.debug("VisualKick(%s) failed: %s", start, exc)
+            else:
+                raise RobotError("action_unsupported", f"VisualKick({start}) failed: {exc}") from exc
 
     def _hand_open(self) -> Any:
         hand = getattr(self._sdk, "HandAction", None)
