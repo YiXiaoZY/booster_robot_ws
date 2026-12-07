@@ -1,0 +1,28 @@
+device_number: K1-002
+brand: booster
+model: K1
+topic_prefix: wondermeet/robot
+mqtt:
+  host: 192.168.1.128
+  port: 1883
+  keepalive: 30
+  qos: 1
+  client_id_prefix: wondermeet-control
+topics:
+  control: wondermeet/robot/K1-002/control
+  ack: wondermeet/robot/K1-002/control/ack
+token_file: ~/.config/wondermeet/booster_bridge_token
+sdk:
+  iface: lo
+  service_timeout_ms: 3000
+# true = 只做协议/连通性验证，任何会改变机器人状态或速度的 SDK 调用都会被拒绝。
+safe_mode: false
+allow_lock_from_walking: false
+limits:
+  vx: 0.30
+  vy: 0.20
+  vyaw: 0.50
+  expires_skew_s: 2.0
+  max_session_lease_s: 300.0
+  move_watchdog_ms: 800
+log_level: INFO

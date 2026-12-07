@@ -1,0 +1,12 @@
+device_number: K1-002
+platform:
+  base_url: http://192.168.1.128:8000
+  timeout_seconds: 0.3
+camera:
+  topic: /boostercamera/head/rgb
+  fps: 30
+  width: 320
+  height: 264
+  jpeg_quality: 65
+log_interval_seconds: 5
+token_file: ~/.config/wondermeet/booster_bridge_token

@@ -1,0 +1,166 @@
+import types
+import unittest
+
+from wondermeet_control.config import Config, MqttConfig, Topics
+from wondermeet_control.robot import Robot, RobotError
+
+
+def make_cfg(safe_mode: bool = True) -> Config:
+    return Config(
+        device_number="K1-002",
+        brand="booster",
+        model="K1",
+        mqtt=MqttConfig(),
+        topics=Topics(control="c", ack="a"),
+        token_file="/tmp/none",
+        safe_mode=safe_mode,
+    )
+
+
+class FakeClient:
+    def __init__(self, mode: int = 0) -> None:
+        self.mode = mode
+        self.calls = []
+
+    def GetStatus(self):
+        return types.SimpleNamespace(
+            current_mode=self.mode,
+            current_body_control=1,
+            current_actions=[],
+        )
+
+    def MoveCommand(self, *args):
+        self.calls.append(("MoveCommand", args))
+
+    def ChangeMode(self, mode):
+        self.calls.append(("ChangeMode", mode))
+
+    def GetUp(self, *args):
+        self.calls.append(("GetUp", args))
+
+    def Handshake(self, *args):
+        self.calls.append(("Handshake", args))
+
+    def WaveHand(self, *args):
+        self.calls.append(("WaveHand", args))
+
+    def Shoot(self):
+        self.calls.append(("Shoot", ()))
+
+
+class SafeModeTest(unittest.TestCase):
+    def test_move_rejected(self):
+        client = FakeClient(mode=2)
+        robot = Robot(make_cfg(), allow_motion=False, client=client)
+        with self.assertRaises(RobotError) as cm:
+            robot.move(0.1, 0.0, 0.0)
+        self.assertEqual(cm.exception.code, "safe_mode")
+        self.assertEqual(client.calls, [])
+
+    def test_state_rejected_after_zeroing(self):
+        client = FakeClient(mode=2)
+        robot = Robot(make_cfg(), allow_motion=False, client=client)
+        with self.assertRaises(RobotError) as cm:
+            robot.state("stand")
+        self.assertEqual(cm.exception.code, "safe_mode")
+        self.assertEqual(client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
+
+    def test_action_rejected_after_zeroing(self):
+        client = FakeClient(mode=2)
+        robot = Robot(make_cfg(), allow_motion=False, client=client)
+        with self.assertRaises(RobotError) as cm:
+            robot.action("wave")
+        self.assertEqual(cm.exception.code, "safe_mode")
+        self.assertEqual(client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
+
+    def test_stop_is_noop_while_damping(self):
+        client = FakeClient(mode=0)
+        robot = Robot(make_cfg(), allow_motion=False, client=client)
+        result = robot.stop()
+        self.assertFalse(result["stopped"])
+        self.assertEqual(result["reason"], "not_walking")
+        self.assertEqual(client.calls, [])
+
+    def test_stop_is_allowed_while_walking(self):
+        client = FakeClient(mode=2)
+        robot = Robot(make_cfg(), allow_motion=False, client=client)
+        result = robot.stop()
+        self.assertTrue(result["stopped"])
+        self.assertEqual(client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
+
+
+class MotionGuardTest(unittest.TestCase):
+    def motion_robot(self, mode: int) -> Robot:
+        return Robot(make_cfg(safe_mode=False), allow_motion=True, client=FakeClient(mode=mode))
+
+    def test_move_requires_walking(self):
+        robot = self.motion_robot(mode=0)
+        with self.assertRaises(RobotError) as cm:
+            robot.move(0.1, 0.0, 0.0)
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+        self.assertEqual(robot._client.calls, [])
+
+    def test_move_clamps(self):
+        robot = self.motion_robot(mode=2)
+        robot.move(5.0, -5.0, 5.0)
+        self.assertEqual(robot._client.calls, [("MoveCommand", (0.3, -0.2, 0.5))])
+
+    def test_direction_mapping(self):
+        robot = self.motion_robot(mode=2)
+        robot.move_direction("forward")
+        robot.move_direction("backward")
+        robot.move_direction("left")
+        robot.move_direction("right")
+        robot.move_direction("turn_left")
+        robot.move_direction("turn_right")
+        self.assertEqual(
+            [call[1] for call in robot._client.calls],
+            [
+                (0.3, 0.0, 0.0),
+                (-0.3, 0.0, 0.0),
+                (0.0, 0.2, 0.0),
+                (0.0, -0.2, 0.0),
+                (0.0, 0.0, 0.5),
+                (0.0, 0.0, -0.5),
+            ],
+        )
+
+    def test_lock_from_walking_stops_then_blocks(self):
+        robot = self.motion_robot(mode=2)
+        with self.assertRaises(RobotError) as cm:
+            robot.state("lock")
+        self.assertEqual(cm.exception.code, "lock_from_walking_blocked")
+        self.assertEqual(robot._client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
+
+    def test_unlock_requires_prepare(self):
+        robot = self.motion_robot(mode=0)
+        with self.assertRaises(RobotError) as cm:
+            robot.state("unlock")
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+        self.assertEqual(robot._client.calls, [])
+
+    def test_lock_from_prepare_changes_mode(self):
+        robot = self.motion_robot(mode=1)
+        result = robot.state("lock")
+        self.assertEqual(result["state"], "lock")
+        self.assertEqual(robot._client.calls, [("ChangeMode", "kDamping")])
+
+    def test_get_up_calls_sdk(self):
+        robot = self.motion_robot(mode=0)
+        robot.action("get-up")
+        self.assertEqual(robot._client.calls, [("GetUp", ())])
+
+    def test_wave_uses_hand_open(self):
+        robot = self.motion_robot(mode=2)
+        robot.action("wave")
+        self.assertEqual(robot._client.calls, [("MoveCommand", (0.0, 0.0, 0.0)), ("WaveHand", (0,))])
+
+    def test_unknown_action(self):
+        robot = self.motion_robot(mode=2)
+        with self.assertRaises(RobotError) as cm:
+            robot.action("dance-1")
+        self.assertEqual(cm.exception.code, "unknown_action")
+
+
+if __name__ == "__main__":
+    unittest.main()
