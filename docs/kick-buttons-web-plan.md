@@ -10,8 +10,8 @@
 - 状态 `soccer`：从「行走模式」调用 `ChangeMode(kSoccer)`，会等模式真正生效再回 ack（最多 12s）；
   从足球模式回「行走模式」用 `unlock`，现在也允许从 soccer 直接回。
 - 动作 `kick`（普通踢球，power=0.5）和 `power-kick`（大力踢球，power=1.0），
-  只允许在足球模式下触发；动作=先喂 0.4s 合成球目标、再开 VisualKick V1、再喂 1.5s 后关闭，
-  实测机器人会摆一次腿并站稳，**不需要真的看见球**；两次动作之间有 2s 冷却。
+  只允许在足球模式下触发；动作=先喂 0.4s 合成球目标、再开 VisualKick V1、再喂 3.5s 后关闭，
+  实测机器人会摆一次腿并站稳，**不需要真的看见球**；两次动作之间有 3s 冷却（motion 从 V2 切到 V1 体控要 ~1.2s，喂球窗口必须盖住这段）。
 
 MQTT 端到端实测（本机直发 `wondermeet/robot/K1-002/control`）：
 
@@ -128,7 +128,7 @@ const stateIcons:Record<string,Component>={stand:PersonStanding,unlock:Unlock,lo
 - 足球模式下平台 WASD 不能走：桥端 `move()` 只放行 `kWalking`，足球模式里点方向键会返回
   `state_not_allowed: move requires kWalking`。要让足球模式也能走，需要把桥里 `move()` 的
   模式判断放开到 `{2, 4}`，并现场确认 kSoccer 下 MoveCommand 的速度安全（现有限幅 vx 0.30 / vy 0.20 / vyaw 0.50）。
-- 冷却 2s：连点会被拒，提示 `action_cooldown`。
+- 冷却 3s：连点会被拒，提示 `action_cooldown`。
 - 如果机器人上缺足球 agent 的库（`libbrain__rosidl_generator_py.so`），动作会返回
   `kick_unavailable: kick feeder unavailable: ...`；桥已经通过 `LD_LIBRARY_PATH` 指向
   `/opt/booster/booster_agent_data/data/agents/extract/com.boosterobotics.soccer/agent/brain/lib`。
