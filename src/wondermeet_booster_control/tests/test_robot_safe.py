@@ -18,6 +18,9 @@ def make_cfg(safe_mode: bool = True) -> Config:
 
 
 class FakeClient:
+    # 与 MODE_NAMES 保持一致的数值（RobotMode.kDamping=0 ... kSoccer=4）
+    MODES = {"kDamping": 0, "kPrepare": 1, "kWalking": 2, "kCustom": 3, "kSoccer": 4}
+
     def __init__(self, mode: int = 0) -> None:
         self.mode = mode
         self.calls = []
@@ -34,6 +37,9 @@ class FakeClient:
 
     def ChangeMode(self, mode):
         self.calls.append(("ChangeMode", mode))
+        # Robot.state() 现在会轮询到目标模式生效；mock 同步切过去，避免等满超时。
+        if isinstance(mode, str):
+            self.mode = self.MODES.get(mode, self.mode)
 
     def GetUp(self, *args):
         self.calls.append(("GetUp", args))
@@ -46,6 +52,9 @@ class FakeClient:
 
     def Shoot(self):
         self.calls.append(("Shoot", ()))
+
+    def VisualKick(self, *args):
+        self.calls.append(("VisualKick", args))
 
 
 class SafeModeTest(unittest.TestCase):
@@ -160,6 +169,61 @@ class MotionGuardTest(unittest.TestCase):
         with self.assertRaises(RobotError) as cm:
             robot.action("dance-1")
         self.assertEqual(cm.exception.code, "unknown_action")
+
+
+class FakeFeeder:
+    """替身：不碰 ROS，只记录调用。"""
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def ensure(self) -> None:
+        self.calls.append(("ensure",))
+
+    def feed(self, seconds: float, power: float) -> None:
+        self.calls.append(("feed", seconds, power))
+
+
+class SoccerKickTest(unittest.TestCase):
+    def soccer_robot(self, mode: int) -> Robot:
+        robot = Robot(make_cfg(safe_mode=False), allow_motion=True, client=FakeClient(mode=mode))
+        robot.connect()
+        robot._kick_feeder = FakeFeeder()
+        return robot
+
+    def test_soccer_from_walking_changes_mode(self):
+        robot = self.soccer_robot(mode=2)
+        result = robot.state("soccer")
+        self.assertEqual(result["state"], "soccer")
+        self.assertEqual(result["robot"]["mode_id"], 4)
+        self.assertIn(("ChangeMode", "kSoccer"), robot._client.calls)
+
+    def test_soccer_rejected_from_damping(self):
+        robot = self.soccer_robot(mode=0)
+        with self.assertRaises(RobotError) as cm:
+            robot.state("soccer")
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+        self.assertEqual(robot._client.calls, [])
+
+    def test_kick_rejected_outside_soccer(self):
+        robot = self.soccer_robot(mode=2)
+        with self.assertRaises(RobotError) as cm:
+            robot.action("kick")
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+
+    def test_kick_feeds_ball_then_visual_kick(self):
+        robot = self.soccer_robot(mode=4)
+        robot.action("kick")
+        feeds = [c for c in robot._kick_feeder.calls if c[0] == "feed"]
+        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 0.5), (1.5, 0.5)])
+        self.assertIn(("VisualKick", (True,)), robot._client.calls)
+        self.assertIn(("VisualKick", (False,)), robot._client.calls)
+
+    def test_power_kick_uses_full_power(self):
+        robot = self.soccer_robot(mode=4)
+        robot.action("power-kick")
+        feeds = [c for c in robot._kick_feeder.calls if c[0] == "feed"]
+        self.assertEqual([(f[1], f[2]) for f in feeds], [(0.4, 1.0), (1.5, 1.0)])
 
 
 if __name__ == "__main__":

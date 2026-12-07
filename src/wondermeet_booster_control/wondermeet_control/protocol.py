@@ -14,7 +14,7 @@ from .config import Config
 
 CONTROL_SCHEMA = "wondermeet.control.v1"
 DIRECTIONS = ("forward", "backward", "left", "right", "turn_left", "turn_right")
-ROBOT_STATES = ("lock", "stand", "unlock", "crouch")
+ROBOT_STATES = ("lock", "stand", "unlock", "crouch", "soccer")
 COMMAND_ACTIONS = ("move", "state", "stop", "action")
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 

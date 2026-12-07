@@ -13,6 +13,18 @@ from launch import LaunchDescription
 from launch.actions import ExecuteProcess, Shutdown
 from launch_ros.actions import Node
 
+SOCCER_AGENT_LIB = (
+    "/opt/booster/booster_agent_data/data/agents/extract/com.boosterobotics.soccer"
+    "/agent/brain/lib"
+)
+
+
+def _agent_lib_dir() -> str:
+    """Lib dir holding libbrain__rosidl_*.so; overridable for other installs."""
+    path = os.environ.get("WONDERMEET_SOCCER_AGENT_LIB", SOCCER_AGENT_LIB)
+    current = os.environ.get("LD_LIBRARY_PATH", "")
+    return f"{path}:{current}" if current else path
+
 
 def generate_launch_description():
     workspace = Path(os.environ.get("WONDERMEET_WS", "/home/booster/booster_robot_ws"))
@@ -37,6 +49,9 @@ def generate_launch_description():
         ],
         output="screen",
         on_exit=Shutdown(),
+        # 踢球动作要发布 brain/msg/Kick，类型支持库只在足球 agent 的 lib 目录里；
+        # 进程启动前把该目录加进 LD_LIBRARY_PATH，创建 publisher 时才能 dlopen。
+        additional_env={"LD_LIBRARY_PATH": _agent_lib_dir()},
     )
     camera = ExecuteProcess(
         cmd=[
