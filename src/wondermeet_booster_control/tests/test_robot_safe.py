@@ -56,6 +56,9 @@ class FakeClient:
     def VisualKick(self, *args):
         self.calls.append(("VisualKick", args))
 
+    def RotateHeadWithTime(self, pitch, yaw, duration_ms):
+        self.calls.append(("RotateHeadWithTime", (pitch, yaw, duration_ms)))
+
 
 class SafeModeTest(unittest.TestCase):
     def test_move_rejected(self):
@@ -228,3 +231,59 @@ class SoccerKickTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeHeadReader:
+    """替身：返回固定头姿，不碰 ROS。"""
+
+    def __init__(self, pitch=None, yaw=None) -> None:
+        self.pitch = pitch
+        self.yaw = yaw
+        self.refreshed = 0
+
+    def refresh(self, seconds: float = 0.4):
+        self.refreshed += 1
+        return self.pitch, self.yaw
+
+
+class HeadControlTest(unittest.TestCase):
+    def head_robot(self, mode: int = 4, safe_mode: bool = False, pitch=0.0, yaw=0.5) -> Robot:
+        robot = Robot(make_cfg(safe_mode=safe_mode), allow_motion=True, client=FakeClient(mode=mode))
+        robot.connect()
+        robot._head_reader = FakeHeadReader(pitch=pitch, yaw=yaw)
+        return robot
+
+    def test_head_moves_pitch_and_keeps_yaw(self):
+        robot = self.head_robot()
+        result = robot.head(0.5)
+        self.assertEqual(result["head"]["pitch"], 0.5)
+        self.assertEqual(result["head"]["yaw"], 0.5)
+        # 0.5 rad / 0.5 rad/s -> 1000 ms
+        self.assertEqual(result["head"]["duration_ms"], 1000)
+        self.assertIn(("RotateHeadWithTime", (0.5, 0.5, 1000)), robot._client.calls)
+        self.assertEqual(robot._head_reader.refreshed, 1)
+
+    def test_head_up_is_negative_and_clamped(self):
+        robot = self.head_robot(pitch=0.2)
+        result = robot.head(-0.30)  # 低于限位 -0.2967，应夹住
+        self.assertEqual(result["head"]["pitch"], -0.297)
+        self.assertIn(("RotateHeadWithTime", (-0.2967, 0.5, 993)), robot._client.calls)
+
+    def test_head_rejected_while_damping(self):
+        robot = self.head_robot(mode=0)
+        with self.assertRaises(RobotError) as cm:
+            robot.head(0.2)
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+        self.assertEqual(robot._client.calls, [])
+
+    def test_head_clamped_out_of_range(self):
+        robot = self.head_robot()
+        result = robot.head(1.2)
+        self.assertEqual(result["head"]["pitch"], 0.75)
+        self.assertEqual(len(robot._client.calls), 1)
+
+    def test_head_rejected_not_a_number(self):
+        robot = self.head_robot()
+        with self.assertRaises(RobotError) as cm:
+            robot.head("tilt")
+        self.assertEqual(cm.exception.code, "bad_pitch")

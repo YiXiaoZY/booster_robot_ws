@@ -164,6 +164,9 @@ class ControlBridge:
         elif cmd.action == "action":
             self._cancel_watchdog()
             self.robot.action(cmd.action_id)
+        elif cmd.action == "head":
+            self._cancel_watchdog()
+            self.robot.head(cmd.pitch)
         else:  # validate_command already rejects this
             raise RobotError("unknown_command", f"unsupported action {cmd.action!r}")
 
