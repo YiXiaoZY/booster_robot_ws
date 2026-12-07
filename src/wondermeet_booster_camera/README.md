@@ -1,7 +1,8 @@
 # Booster K1 前视相机推帧桥（wondermeet_booster_camera）
 
-只读组件：订阅 `/boostercamera/head/rgb`（`sensor_msgs/Image`，`nv12`，544×448，约 20 fps），
-按配置缩放到 320×264、限频转 JPEG，通过 HTTP 推到平台：
+只读组件：订阅 `/boostercamera/head/raw/rgb`（`sensor_msgs/Image`，`nv12`，544×448，
+mipi_cam 直发约 30 fps；`head/rgb` 由 StereoNetNode 转出只有约 20 fps），限频转 JPEG
+（默认 27 fps、原生 544×448、质量 70），通过 HTTP 推到平台：
 
 ```
 POST {platform.base_url}/api/v1/robots/{device_number}/camera/frames
@@ -12,6 +13,9 @@ Content-Type: image/jpeg
 
 平台侧成功返回 `202`；帧存入内存 `FrameStore`，前端用 `GET .../camera/stream` 看 MJPEG，
 `GET .../camera/snapshot` 取单帧。
+
+节点在 ROS 回调里只做限频和交帧，编码与 HTTP POST 都在独立发送线程；发送慢时丢最旧的
+待发帧（日志里的 `dropped`），回调不会被网络往返阻塞。
 
 ## 运行
 
@@ -38,9 +42,10 @@ python3 -m wondermeet_camera --config /home/booster/booster_robot_ws/config/came
 
 - `device_number`: 平台登记编号（K1-002）
 - `platform.base_url`: 平台后端地址
-- `camera.fps`: 推帧上限，默认 30
-- `camera.width` / `camera.height`: 输出尺寸，默认 320×264
-- `camera.jpeg_quality`: 默认 65
+- `camera.topic`: 默认 `/boostercamera/head/raw/rgb`（30 fps 源）
+- `camera.fps`: 推帧上限，默认 27（平台侧上限 30，留余量避免 429）
+- `camera.width` / `camera.height`: 输出尺寸，默认 544×448（原生，不缩放）
+- `camera.jpeg_quality`: 默认 70
 - `timeout_seconds`: POST 超时，默认 0.3
 - `log_interval_seconds`: 状态日志间隔
 
