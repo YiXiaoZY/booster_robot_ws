@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>wondermeet_booster_bringup</name>
+  <version>0.2.0</version>
+  <description>One launch file for the WonderMeet Booster K1 telemetry, control and camera bridges.</description>
+  <maintainer email="dev@wondermeet.local">WonderMeet</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>wondermeet_booster_mqtt</exec_depend>
+  <exec_depend>wondermeet_booster_control</exec_depend>
+  <exec_depend>wondermeet_booster_camera</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

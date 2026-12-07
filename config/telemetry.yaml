@@ -1,0 +1,21 @@
+wondermeet_booster_mqtt:
+  ros__parameters:
+    # 必须与平台里登记的真实设备编号一致（品牌 booster / 型号 K1）
+    device_number: K1-002
+    model: K1
+    mqtt_host: 192.168.1.128
+    mqtt_port: 1883
+    topic_prefix: wondermeet/robot
+    # K1 板载话题（ros2 topic list，2026-11-28 实机核对）；发布端均为 RELIABLE + TRANSIENT_LOCAL
+    battery_topic: /battery_state          # booster_interface/msg/BatteryState，约 1 Hz
+    robot_states_topic: /robot_states      # booster_interface/msg/RobotStatesMsg，变化时发布（锁存）
+    fall_down_topic: /fall_down            # booster_interface/msg/FallDownState，约 1 Hz
+    device_gateway_topic: /device_gateway  # booster_interface/msg/RobotStatusDdsMsg，约 10 Hz，作心跳
+    publish_period: 1.0
+    gateway_timeout: 3.0
+    battery_timeout: 10.0
+    fall_down_timeout: 5.0
+    # 空 = 自动探测（取连接 Broker 所用网卡的地址）
+    source_ip: ''
+    # 空 = ~/.config/wondermeet/booster_bridge_token 或环境变量 WONDERMEET_BOOSTER_BRIDGE_TOKEN
+    token_file: ''

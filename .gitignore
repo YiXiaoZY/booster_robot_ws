@@ -1,0 +1,19 @@
+# colcon / ROS build artifacts
+build/
+install/
+log/
+
+# runtime logs
+logs/*.log
+logs/*.log.*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# editor / OS
+.DS_Store
+.vscode/
+.idea/
