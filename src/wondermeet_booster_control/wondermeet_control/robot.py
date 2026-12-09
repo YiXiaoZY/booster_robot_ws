@@ -36,6 +36,13 @@ KICK_COOLDOWN_S = 3.0
 STATE_SETTLE_TIMEOUT_S = 12.0
 KICK_POWER = {"kick": 0.5, "power-kick": 1.0}
 BODY_VISUAL_KICK_V1 = 14  # BodyControl.kVisualKickV1
+BODY_LION_PREPARE = 13  # BodyControl.kLionDancePreparePose
+# LionDanceStart 的 dance_idx：平台只暴露“表演 1/2”，SDK 没有枚举名。
+LION_DANCE_IDS = {"lion-show-1": 1, "lion-show-2": 2}
+# 表演时长（秒）。LionDanceStart 一次播完会自行退出 TrajTrack，SDK 没有完成
+# 事件；实测表演 1 约 31.3s。wathcer 从 31.3s 开始直接尝试重挂舞狮行走，
+# 不预先走 prepare（prepare 会先松手，用户要求手臂全程不放下）。
+LION_SHOW_SECONDS = {"lion-show-1": 31.3, "lion-show-2": 31.3}
 
 # 头部俯仰（Head_Pitch 关节）；负值抬头、正值低头，限位来自 robot_config.yaml。
 HEAD_PITCH_MIN = -0.2967
@@ -85,6 +92,9 @@ class Robot:
         self._kick_feeder: Optional["KickFeeder"] = None
         self._head_reader: Optional["HeadReader"] = None
         self._last_kick_at = 0.0
+        # none -> prepare -> move -> show；仅用于本进程发起的舞狮动作。
+        self._lion_phase = "none"
+        self._lion_show_at = 0.0
 
     # ---------- connection ----------
     def connect(self) -> None:
@@ -180,10 +190,16 @@ class Robot:
         平台急停/松手都会走到这里，因此同时关闭 handshake/wave 和踢球，避免动作一直挂着。
         """
         st = self._require_status()
-        try:
-            self.cancel_gesture()
-        except Exception as exc:  # noqa: BLE001 - 取消手势失败不应阻塞急停
-            LOG.debug("cancel_gesture failed: %s", exc)
+        # 舞狮行走期间绝不能发 Handshake/WaveHand close：motion 会把它当成
+        # “所有 significant action 已停止”，随后把 fallback 的 HumanlikeGait
+        # 切回 AMPGait，手臂就放下了。舞狮模式只做零速，不碰手势。
+        if self._lion_phase == "show":
+            self.cancel_lion(quiet=True)
+        elif self._lion_phase == "none":
+            try:
+                self.cancel_gesture()
+            except Exception as exc:  # noqa: BLE001 - 取消手势失败不应阻塞急停
+                LOG.debug("cancel_gesture failed: %s", exc)
         if st["body_id"] == BODY_VISUAL_KICK_V1 or st["mode_id"] == 4:
             self._visual_kick(False, quiet=True)
         if st["mode_id"] != 2:
@@ -211,11 +227,98 @@ class Robot:
                 LOG.debug("%s(%s) failed: %s", api, close, exc)
         return {"cancelled": bool(closed), "closed": closed}
 
+    def cancel_lion(self, quiet: bool = False) -> Dict[str, Any]:
+        """退出舞狮：先停舞狮行走，再退出舞狮姿态。
+
+        LionDanceStart 没有单独的 stop API；返回准备/行走态靠 prepare(false)，
+        与遥控器上再按一次组合键的行为一致。没有进入过舞狮时直接 no-op。
+        """
+        if self._client is None:
+            return {"cancelled": False, "reason": "not_connected"}
+        st = self._require_status()
+        if self._lion_phase == "none" and st["body_id"] != BODY_LION_PREPARE:
+            return {"cancelled": False, "reason": "not_in_lion_dance"}
+        stopped = []
+        for api in ("LionDanceMove", "LionDancePrepare"):
+            fn = getattr(self._client, api, None)
+            if fn is None:
+                continue
+            try:
+                fn(False)
+                stopped.append(api)
+            except Exception as exc:  # noqa: BLE001 - 未进入该阶段时 SDK 会报错
+                if quiet:
+                    LOG.debug("%s(False) failed: %s", api, exc)
+                else:
+                    LOG.warning("%s(False) failed: %s", api, exc)
+        self._lion_phase = "none"
+        self._lion_show_at = 0.0
+        return {"cancelled": bool(stopped), "stopped": stopped}
+
+    @property
+    def lion_phase(self) -> str:
+        return self._lion_phase
+
+    def resume_lion_walk(self) -> Dict[str, Any]:
+        """表演自然结束后直接重挂舞狮行走，不经过舞狮准备。
+
+        手在舞狮头套里，手臂全程不能放下；`LionDancePrepare` 会先松手
+        再回准备位，因此这里绝不调用它。表演结束时 body 可能是
+        HumanlikeGait（手臂仍固定）或 AMPGait（已松手）：前者
+        `LionDanceMove(True)` 可立即成功；后者会被 motion 拒绝。从
+        31.3s 起每 0.1s 重试，抓到 HumanlikeGait 的窗口；若最终仍是
+        AMPGait 则明确报错，不静默退回普通行走。
+        """
+        st = self._require_status()
+        if self._lion_phase != "show":
+            return {"resumed": False, "reason": "not_in_show", "state": st}
+        if st["mode_id"] != 2:
+            return {"resumed": False, "reason": "not_walking", "state": st}
+
+        deadline = time.time() + 1.2
+        last_error: Optional[RobotError] = None
+        while time.time() < deadline:
+            st = self._require_status()
+            if st["mode_id"] != 2:
+                return {"resumed": False, "reason": "not_walking", "state": st}
+            try:
+                self._lion_call("LionDanceMove", True)
+                self._lion_phase = "move"
+                LOG.info("lion show finished; re-attached lion walk directly (body=%s)", st["body_id"])
+                return {"resumed": True, "state": self._require_status()}
+            except RobotError as exc:
+                last_error = exc
+            time.sleep(0.1)
+
+        raise RobotError(
+            "lion_resume_failed",
+            "LionDanceMove was refused after the show; refusing to fall back to "
+            "prepare because the arms must stay fixed in the lion head",
+            st,
+        )
+
+    def refresh_lion_move(self) -> bool:
+        """刷新舞狮行走的手臂固定任务。
+
+        motion 的 `ToggleFixArmTask`（LionDanceMove start=1）大约 6 秒后失效，
+        失效后 body 会从 HumanlikeGait 退回 AMPGait，手臂放下、看起来变回
+        普通行走。行走期间每 3 秒重发一次 start=1，保持手臂固定；不改变
+        模式、不改变速度目标，机器人仍按最近一次 MoveCommand 行走/转向。
+        """
+        if self._lion_phase != "move":
+            return False
+        st = self._require_status()
+        if st["mode_id"] != 2:
+            return False
+        self._lion_call("LionDanceMove", True)
+        return True
+
     def state(self, name: str) -> Dict[str, Any]:
         target = TARGET_MODE.get(name)
         if target is None:
             raise RobotError("unknown_state", f"unknown state {name!r}")
-        # 切模式前先零速，避免带着速度做模式切换。
+        # 切模式前先退出舞狮并零速，避免带着舞狮姿态做模式切换。
+        self.cancel_lion(quiet=True)
         self.stop()
         st = self._require_status()
         if name == "lock" and st["mode_id"] == 2 and not self.cfg.allow_lock_from_walking:
@@ -270,11 +373,20 @@ class Robot:
             "kick": {4},
             "power-kick": {4},
             "cancel": {0, 1, 2, 4},
+            "lion-prepare": {2},
+            "lion-walk": {2},
+            "lion-show-1": {2},
+            "lion-show-2": {2},
         }
         if name not in allowed_modes:
             raise RobotError("unknown_action", f"unknown action {name!r}")
         if name == "cancel":
-            return {"action": name, "robot": self._require_status(), "cancel": self.cancel_gesture()}
+            return {
+                "action": name,
+                "robot": self._require_status(),
+                "cancel": self.cancel_gesture(),
+                "lion": self.cancel_lion(quiet=True),
+            }
         # 动作前先零速；get-up 在阻尼态是 no-op。
         self.stop()
         st = self._require_status()
@@ -299,7 +411,61 @@ class Robot:
             self._client_attr("WaveHand")(self._hand_open())
         elif name in KICK_POWER:
             self._kick(KICK_POWER[name])
+        elif name.startswith("lion-"):
+            self._lion_action(name)
         return {"action": name, "robot": self._require_status()}
+
+    def _lion_action(self, name: str) -> None:
+        """舞狮的四步操作，严格按 SDK 的头文件状态机做前置检查。
+
+        Prepare 只能从行走进入；Start 只能从 Prepare/Move 进入，否则手臂会
+        从当前位姿直接跳到舞狮姿态，存在硬件风险。这里用本进程的 phase 记录
+        兜底，同时接受机器人已经在舞狮准备姿态（body=13）的情况。
+        """
+        st = self._require_status()
+        if st["mode_id"] != 2:
+            raise RobotError("state_not_allowed", f"{name} requires kWalking, now {st['mode']}", st)
+        prepared = self._lion_phase in ("prepare", "move") or st["body_id"] == BODY_LION_PREPARE
+
+        if name == "lion-prepare":
+            self._lion_call("LionDancePrepare", True)
+            self._lion_phase = "prepare"
+            return
+        if name == "lion-walk":
+            if not prepared:
+                raise RobotError(
+                    "state_not_allowed",
+                    "run lion-prepare first: 舞狮行走必须从舞狮准备进入",
+                    st,
+                )
+            self._lion_call("LionDanceMove", True)
+            self._lion_phase = "move"
+            return
+        dance_id = LION_DANCE_IDS.get(name)
+        if dance_id is None:
+            raise RobotError("unknown_action", f"unknown lion action {name!r}")
+        if not prepared:
+            raise RobotError(
+                "state_not_allowed",
+                "run lion-prepare first: 舞狮表演必须从舞狮准备或舞狮行走进入",
+                st,
+            )
+        # 表演必须从舞狮行走进入：从 prepare 直接 Start，演出结束 motion 会
+        # 退回 AMPGait（手臂放下）；先切到 move（HumanlikeGait），结束时才能
+        # 直接重挂舞狮行走，手臂全程不放下。
+        if self._lion_phase == "prepare":
+            self._lion_call("LionDanceMove", True)
+            self._lion_phase = "move"
+        self._lion_call("LionDanceStart", dance_id)
+        self._lion_phase = "show"
+        self._lion_show_at = time.time()
+
+    def _lion_call(self, api: str, *args: Any) -> None:
+        fn = self._client_attr(api)
+        try:
+            fn(*args)
+        except RuntimeError as exc:  # SDK 的 RPC/模式错误带 501 等 code
+            raise RobotError("action_unsupported", f"{api}{args} refused: {exc}") from exc
 
     # ---------- head ----------
     def head(self, pitch: float) -> Dict[str, Any]:

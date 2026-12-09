@@ -21,14 +21,15 @@ class FakeClient:
     # 与 MODE_NAMES 保持一致的数值（RobotMode.kDamping=0 ... kSoccer=4）
     MODES = {"kDamping": 0, "kPrepare": 1, "kWalking": 2, "kCustom": 3, "kSoccer": 4}
 
-    def __init__(self, mode: int = 0) -> None:
+    def __init__(self, mode: int = 0, body: int = 1) -> None:
         self.mode = mode
+        self.body = body
         self.calls = []
 
     def GetStatus(self):
         return types.SimpleNamespace(
             current_mode=self.mode,
-            current_body_control=1,
+            current_body_control=self.body,
             current_actions=[],
         )
 
@@ -52,6 +53,17 @@ class FakeClient:
 
     def Shoot(self):
         self.calls.append(("Shoot", ()))
+
+    def LionDancePrepare(self, start):
+        self.calls.append(("LionDancePrepare", (start,)))
+        if start:
+            self.body = 13
+
+    def LionDanceMove(self, start):
+        self.calls.append(("LionDanceMove", (start,)))
+
+    def LionDanceStart(self, dance_id):
+        self.calls.append(("LionDanceStart", (dance_id,)))
 
     def VisualKick(self, *args):
         self.calls.append(("VisualKick", args))
@@ -172,6 +184,107 @@ class MotionGuardTest(unittest.TestCase):
         with self.assertRaises(RobotError) as cm:
             robot.action("dance-1")
         self.assertEqual(cm.exception.code, "unknown_action")
+
+
+class LionDanceTest(unittest.TestCase):
+    def lion_robot(self) -> Robot:
+        return Robot(make_cfg(safe_mode=False), allow_motion=True, client=FakeClient(mode=2))
+
+    def test_prepare_enters_pose(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        self.assertEqual(
+            robot._client.calls,
+            [("MoveCommand", (0.0, 0.0, 0.0)), ("LionDancePrepare", (True,))],
+        )
+        self.assertEqual(robot._lion_phase, "prepare")
+
+    def test_walk_requires_prepare(self):
+        robot = self.lion_robot()
+        with self.assertRaises(RobotError) as cm:
+            robot.action("lion-walk")
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+        self.assertEqual(robot._client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
+
+    def test_walk_after_prepare(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        robot.action("lion-walk")
+        self.assertIn(("LionDanceMove", (True,)), robot._client.calls)
+        self.assertEqual(robot._lion_phase, "move")
+
+    def test_show_uses_dance_ids(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        robot.action("lion-show-1")
+        self.assertIn(("LionDanceStart", (1,)), robot._client.calls)
+        robot.action("lion-prepare")
+        robot.action("lion-show-2")
+        self.assertIn(("LionDanceStart", (2,)), robot._client.calls)
+
+    def test_show_requires_prepare(self):
+        robot = self.lion_robot()
+        with self.assertRaises(RobotError) as cm:
+            robot.action("lion-show-1")
+        self.assertEqual(cm.exception.code, "state_not_allowed")
+
+    def test_stop_exits_show_but_not_walk(self):
+        show = self.lion_robot()
+        show.action("lion-prepare")
+        show.action("lion-show-1")
+        show._client.calls.clear()
+        show.stop()
+        self.assertIn(("LionDanceMove", (False,)), show._client.calls)
+        self.assertIn(("LionDancePrepare", (False,)), show._client.calls)
+
+        walk = self.lion_robot()
+        walk.action("lion-prepare")
+        walk.action("lion-walk")
+        walk._client.calls.clear()
+        walk.stop()
+        self.assertNotIn(("LionDanceMove", (False,)), walk._client.calls)
+        self.assertNotIn(("LionDancePrepare", (False,)), walk._client.calls)
+        # 关键：停走不能取消 handshake/wave，否则 motion 会把 fallback
+        # HumanlikeGait 判为“动作全停”，退出舞狮行走。
+        called = [c[0] for c in walk._client.calls]
+        self.assertNotIn("Handshake", called)
+        self.assertNotIn("WaveHand", called)
+
+    def test_resume_lion_walk_after_show(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        robot.action("lion-show-1")
+        robot._client.calls.clear()
+        # 表演自然结束：body 可能已是 HumanlikeGait；直接重挂，绝不能先 prepare
+        robot._client.body = 12
+        result = robot.resume_lion_walk()
+        self.assertTrue(result["resumed"])
+        self.assertIn(("LionDanceMove", (True,)), robot._client.calls)
+        self.assertNotIn(("LionDancePrepare", (True,)), robot._client.calls)
+        self.assertEqual(robot.lion_phase, "move")
+
+    def test_resume_lion_walk_refuses_when_body_is_amp(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        robot.action("lion-show-1")
+        robot._client.calls.clear()
+
+        def refuse(start):
+            raise RuntimeError("Invalid task type for AMPGaitBodyControl")
+
+        robot._client.LionDanceMove = refuse
+        with self.assertRaises(Exception) as ctx:
+            robot.resume_lion_walk()
+        self.assertEqual(getattr(ctx.exception, "code", ""), "lion_resume_failed")
+        self.assertNotIn(("LionDancePrepare", (True,)), robot._client.calls)
+        self.assertEqual(robot.lion_phase, "show")
+
+    def test_resume_requires_show_phase(self):
+        robot = self.lion_robot()
+        robot.action("lion-prepare")
+        result = robot.resume_lion_walk()
+        self.assertFalse(result["resumed"])
+        self.assertEqual(result["reason"], "not_in_show")
 
 
 class FakeFeeder:
