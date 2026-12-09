@@ -156,12 +156,19 @@ class MotionGuardTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, "lock_from_walking_blocked")
         self.assertEqual(robot._client.calls, [("MoveCommand", (0.0, 0.0, 0.0))])
 
-    def test_unlock_requires_prepare(self):
+    def test_unlock_from_damping_changes_mode(self):
         robot = self.motion_robot(mode=0)
-        with self.assertRaises(RobotError) as cm:
-            robot.state("unlock")
-        self.assertEqual(cm.exception.code, "state_not_allowed")
-        self.assertEqual(robot._client.calls, [])
+        result = robot.state("unlock")
+        self.assertEqual(result["state"], "unlock")
+        self.assertEqual(result["robot"]["mode_id"], 2)
+        self.assertIn(("ChangeMode", "kWalking"), robot._client.calls)
+
+    def test_lion_state_enters_prepare(self):
+        robot = self.motion_robot(mode=2)
+        result = robot.state("lion")
+        self.assertEqual(result["state"], "lion")
+        self.assertEqual(result["robot"]["body_id"], 13)
+        self.assertIn(("LionDancePrepare", (True,)), robot._client.calls)
 
     def test_lock_from_prepare_changes_mode(self):
         robot = self.motion_robot(mode=1)

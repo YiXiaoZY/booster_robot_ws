@@ -23,7 +23,6 @@ MODE_NAMES = {
 TARGET_MODE = {
     "lock": "kDamping",
     "stand": "kPrepare",
-    "unlock": "kWalking",
     "soccer": "kSoccer",
 }
 
@@ -40,7 +39,7 @@ BODY_LION_PREPARE = 13  # BodyControl.kLionDancePreparePose
 # LionDanceStart 的 dance_idx：平台只暴露“表演 1/2”，SDK 没有枚举名。
 LION_DANCE_IDS = {"lion-show-1": 1, "lion-show-2": 2}
 # 表演时长（秒）。LionDanceStart 一次播完会自行退出 TrajTrack，SDK 没有完成
-# 事件；实测表演 1 约 31.3s。wathcer 从 31.3s 开始直接尝试重挂舞狮行走，
+# 事件；实测表演 1 约 31.3s。watcher 从 31.3s 开始直接尝试重挂舞狮行走，
 # 不预先走 prepare（prepare 会先松手，用户要求手臂全程不放下）。
 LION_SHOW_SECONDS = {"lion-show-1": 31.3, "lion-show-2": 31.3}
 
@@ -64,55 +63,6 @@ class RobotError(Exception):
         self.code = code
         self.message = message
         self.state = state or {}
-
-
-class _RemoteInjector:
-    """发布遥控器组合键到 /remote_controller_state。
-
-    舞狮模式没有 SDK API；但 motion 的遥控器任务里有“舞狮模式”组合键
-    （L2+R2+UP）。先发一次组合键后，motion 会把 HumanlikeGait 标记为
-    fallback body control，后续表演结束才会回到 HumanlikeGait 而不是
-    AMPGait，手臂不会放下。
-    """
-
-    def __init__(self) -> None:
-        import rclpy
-        from rclpy.node import Node
-        from booster_interface.msg import RemoteControllerState
-
-        if not rclpy.ok():
-            rclpy.init(args=None)
-        self._rclpy = rclpy
-        self._msg_type = RemoteControllerState
-        self._node = Node("wondermeet_remote_inject")
-        self._pub = self._node.create_publisher(
-            RemoteControllerState, "/remote_controller_state", 10
-        )
-        time.sleep(0.5)
-
-    def press_lion_mode(self) -> None:
-        msg = self._msg_type()
-        msg.event = 1539  # SDL_JOYBUTTONDOWN
-        msg.lt = True
-        msg.rt = True
-        msg.hat_u = True
-        self._pub.publish(msg)
-        time.sleep(0.12)
-
-        clear = self._msg_type()
-        clear.event = 1540  # SDL_JOYBUTTONUP
-        self._pub.publish(clear)
-        time.sleep(0.25)
-
-
-_REMOTE_INJECTOR: Optional["_RemoteInjector"] = None
-
-
-def _remote_injector() -> "_RemoteInjector":
-    global _REMOTE_INJECTOR
-    if _REMOTE_INJECTOR is None:
-        _REMOTE_INJECTOR = _RemoteInjector()
-    return _REMOTE_INJECTOR
 
 
 def _enum_id(value: Any) -> int:
@@ -144,7 +94,6 @@ class Robot:
         # none -> prepare -> move -> show；仅用于本进程发起的舞狮动作。
         self._lion_phase = "none"
         self._lion_show_at = 0.0
-
     # ---------- connection ----------
     def connect(self) -> None:
         if self._client is not None:
@@ -362,12 +311,38 @@ class Robot:
         self._lion_call("LionDanceMove", True)
         return True
 
-    def enter_lion_mode(self) -> Dict[str, Any]:
-        """进入舞狮模式：先注入遥控器 L2+R2+UP，再等 HumanlikeGait。
+    def enter_walking_mode(self) -> Dict[str, Any]:
+        """进入行走模式：调用 SDK ChangeMode(kWalking)。
 
-        这条组合键会让 motion 把 HumanlikeGait 标记成 fallback body
-        control；之后表演结束才会回到 HumanlikeGait，而不是 AMPGait，手臂
-        不会放下。SDK 没有对应 API，只能走 /remote_controller_state。
+        遥控器事件不会进 ROS 话题（`/remote_controller_state` 是输出），
+        网页无法注入手柄按键；这里用 SDK 直接切 kWalking。
+        """
+        st = self._require_status()
+        if st["mode_id"] == 2:
+            return {"state": "unlock", "robot": st}
+        self._guard_motion("state:walking")
+        self.cancel_lion(quiet=True)
+        fn = self._client_attr("ChangeMode")
+        fn("kWalking")
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            st = self._require_status()
+            if st["mode_id"] == 2:
+                self._lion_phase = "none"
+                return {"state": "unlock", "robot": st}
+            time.sleep(0.1)
+        raise RobotError(
+            "walking_mode_timeout",
+            "ChangeMode(kWalking) did not switch robot to kWalking",
+            st,
+        )
+
+    def enter_lion_mode(self) -> Dict[str, Any]:
+        """进入舞狮模式：直接调用 SDK 的 LionDancePrepare(True)。
+
+        遥控器事件不会进 ROS（`/remote_controller_state` 是输出），网页
+        无法注入手柄按键。`LionDancePrepare` 就是遥控器 LT+RT+X 触发的
+        同一个 motion 任务，会把 body 切到 kLionDancePreparePose(13)。
         """
         st = self._require_status()
         if st["mode_id"] != 2:
@@ -377,29 +352,29 @@ class Robot:
                 st,
             )
         self._guard_motion("state:lion")
-        if st["body_id"] == 3:  # already HumanlikeGait
-            self._lion_phase = "move"
-            return {"state": "lion", "robot": st}
-        _remote_injector().press_lion_mode()
+        self._lion_call("LionDancePrepare", True)
+        self._lion_phase = "prepare"
 
         deadline = time.time() + 2.0
         while time.time() < deadline:
             st = self._require_status()
             if st["mode_id"] != 2:
                 raise RobotError("not_walking", f"left walking mode: {st['mode']}", st)
-            if st["body_id"] == 3:  # BodyControl.kHumanlikeGait
-                self._lion_phase = "move"
+            if st["body_id"] == BODY_LION_PREPARE:
                 return {"state": "lion", "robot": st}
             time.sleep(0.1)
+        self._lion_phase = "none"
         raise RobotError(
             "lion_mode_timeout",
-            "remote L2+R2+UP did not switch body to HumanlikeGait",
+            "LionDancePrepare did not switch body to kLionDancePreparePose",
             st,
         )
 
     def state(self, name: str) -> Dict[str, Any]:
         if name == "lion":
             return self.enter_lion_mode()
+        if name == "unlock":
+            return self.enter_walking_mode()
         target = TARGET_MODE.get(name)
         if target is None:
             raise RobotError("unknown_state", f"unknown state {name!r}")
@@ -411,12 +386,6 @@ class Robot:
             raise RobotError(
                 "lock_from_walking_blocked",
                 "refusing to damp while walking (would fall); stop/stand first",
-                st,
-            )
-        if name == "unlock" and st["mode_id"] not in (1, 4):
-            raise RobotError(
-                "state_not_allowed",
-                f"unlock requires kPrepare or kSoccer, now {st['mode']}",
                 st,
             )
         if name == "soccer" and st["mode_id"] not in (2, 4):

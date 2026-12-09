@@ -193,6 +193,10 @@ class ValidateTest(unittest.TestCase):
         cmd, _ = self.validate(message(action="state", state="lock"))
         self.assertEqual(cmd.state, "lock")
 
+    def test_state_lion(self):
+        cmd, _ = self.validate(message(action="state", state="lion"))
+        self.assertEqual(cmd.state, "lion")
+
     def test_speed_must_be_default(self):
         with self.assertRaises(protocol.ProtocolError) as cm:
             self.validate(message(speed="fast"))

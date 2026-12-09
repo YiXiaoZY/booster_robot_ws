@@ -72,10 +72,9 @@ tail -f logs/bringup.log
 
 ## 舞狮模式
 
-- 状态：`lion`（舞狮模式）。平台点“舞狮模式”后，控制桥向
-  `/remote_controller_state` 注入 `L2+R2+UP`（`event=1539`，`lt/rt/hat_u=true`），
-  motion 把 `HumanlikeGait` 设为 fallback body control，body 进入 3；之后表演结束
-  都回 HumanlikeGait，手臂不会放下。
+- 状态：`lion`（舞狮模式）。平台点“舞狮模式”后，控制桥调 SDK
+  `LionDancePrepare(True)`，body 进入 13；网页“舞狮行走”再调
+  `LionDanceMove(True)` 到 body 3。
 - 能力：`lion-prepare`、`lion-walk`、`lion-show-1`、`lion-show-2`。
 - `lion-prepare`：`kWalking` → `LionDancePrepare(True)`，body 13。
 - `lion-walk`：`LionDanceMove(True)`，body 3（`kHumanlikeGait`）；keepalive 每
@@ -91,8 +90,8 @@ tail -f logs/bringup.log
   让表演结束退到 `HumanlikeGaitBodyControl`；`traj_11/traj_12` 的 `end_keep = false`。
   这个键**不能**放在 `command_manager` 段，motion 不读那里的值。
   改这个文件前先备份，改完 `sudo systemctl restart booster-daemon`。
-- 遥控器兜底：`LB+RB+HAT_DOWN` 是 `SwitchToHumanlikeGaitBodyControl` 的手动通道；
-  可用 `/remote_controller_state` 的 `event=1539` 注入验证，但正常不要依赖。
+- 注意：`/remote_controller_state` 是遥控器输出（物理手柄经 `remote_controller`
+  容器发布），不是输入；往该 topic 发消息不会驱动 motion，不要用它做控制。
 
 ## 相机
 
@@ -108,7 +107,7 @@ tail -f logs/bringup.log
 ```bash
 cd /home/booster/booster_robot_ws
 python3 -m pytest src/wondermeet_booster_control/tests -q
-# 当前 56 passed
+# 当前 58 passed
 ```
 
 测试不依赖真机；`Robot` 用 mock client。不要为了跑测试去连机器人或发动作。
