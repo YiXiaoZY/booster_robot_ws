@@ -14,7 +14,7 @@ from .config import Config
 
 CONTROL_SCHEMA = "wondermeet.control.v1"
 DIRECTIONS = ("forward", "backward", "left", "right", "turn_left", "turn_right")
-ROBOT_STATES = ("lock", "stand", "unlock", "crouch", "soccer")
+ROBOT_STATES = ("lock", "stand", "unlock", "crouch", "soccer", "lion")
 COMMAND_ACTIONS = ("move", "state", "stop", "action", "head")
 # 头部俯仰限位（rad），与 robot_config.yaml 的 Head_pitch 一致；负=抬头，正=低头。
 HEAD_PITCH_MIN = -0.2967
