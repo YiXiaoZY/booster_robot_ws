@@ -72,6 +72,10 @@ tail -f logs/bringup.log
 
 ## 舞狮模式
 
+- 状态：`lion`（舞狮模式）。平台点“舞狮模式”后，控制桥向
+  `/remote_controller_state` 注入 `L2+R2+UP`（`event=1539`，`lt/rt/hat_u=true`），
+  motion 把 `HumanlikeGait` 设为 fallback body control，body 进入 3；之后表演结束
+  都回 HumanlikeGait，手臂不会放下。
 - 能力：`lion-prepare`、`lion-walk`、`lion-show-1`、`lion-show-2`。
 - `lion-prepare`：`kWalking` → `LionDancePrepare(True)`，body 13。
 - `lion-walk`：`LionDanceMove(True)`，body 3（`kHumanlikeGait`）；keepalive 每
@@ -83,8 +87,9 @@ tail -f logs/bringup.log
   watcher 从 31.3s 起每 0.1s 重试，1.2s 内抓不到 Humanlike 就明确报
   `lion_resume_failed`，不静默退回普通行走。
 - 底层配置（不在仓库里）：`/opt/booster/Gait/configs/K1/common_module_options.lua`
-  的 `command_manager.action_fallback_body_control = 3`，让表演结束退到
-  `HumanlikeGaitBodyControl`；`traj_11/traj_12` 的 `end_keep = false`。
+  的 **`robot_state_manager`** 段（约第 233 行）`action_fallback_body_control = 3`，
+  让表演结束退到 `HumanlikeGaitBodyControl`；`traj_11/traj_12` 的 `end_keep = false`。
+  这个键**不能**放在 `command_manager` 段，motion 不读那里的值。
   改这个文件前先备份，改完 `sudo systemctl restart booster-daemon`。
 - 遥控器兜底：`LB+RB+HAT_DOWN` 是 `SwitchToHumanlikeGaitBodyControl` 的手动通道；
   可用 `/remote_controller_state` 的 `event=1539` 注入验证，但正常不要依赖。

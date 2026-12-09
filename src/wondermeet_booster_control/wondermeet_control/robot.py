@@ -66,6 +66,55 @@ class RobotError(Exception):
         self.state = state or {}
 
 
+class _RemoteInjector:
+    """发布遥控器组合键到 /remote_controller_state。
+
+    舞狮模式没有 SDK API；但 motion 的遥控器任务里有“舞狮模式”组合键
+    （L2+R2+UP）。先发一次组合键后，motion 会把 HumanlikeGait 标记为
+    fallback body control，后续表演结束才会回到 HumanlikeGait 而不是
+    AMPGait，手臂不会放下。
+    """
+
+    def __init__(self) -> None:
+        import rclpy
+        from rclpy.node import Node
+        from booster_interface.msg import RemoteControllerState
+
+        if not rclpy.ok():
+            rclpy.init(args=None)
+        self._rclpy = rclpy
+        self._msg_type = RemoteControllerState
+        self._node = Node("wondermeet_remote_inject")
+        self._pub = self._node.create_publisher(
+            RemoteControllerState, "/remote_controller_state", 10
+        )
+        time.sleep(0.5)
+
+    def press_lion_mode(self) -> None:
+        msg = self._msg_type()
+        msg.event = 1539  # SDL_JOYBUTTONDOWN
+        msg.lt = True
+        msg.rt = True
+        msg.hat_u = True
+        self._pub.publish(msg)
+        time.sleep(0.12)
+
+        clear = self._msg_type()
+        clear.event = 1540  # SDL_JOYBUTTONUP
+        self._pub.publish(clear)
+        time.sleep(0.25)
+
+
+_REMOTE_INJECTOR: Optional["_RemoteInjector"] = None
+
+
+def _remote_injector() -> "_RemoteInjector":
+    global _REMOTE_INJECTOR
+    if _REMOTE_INJECTOR is None:
+        _REMOTE_INJECTOR = _RemoteInjector()
+    return _REMOTE_INJECTOR
+
+
 def _enum_id(value: Any) -> int:
     if value is None:
         return -1
@@ -313,7 +362,44 @@ class Robot:
         self._lion_call("LionDanceMove", True)
         return True
 
+    def enter_lion_mode(self) -> Dict[str, Any]:
+        """进入舞狮模式：先注入遥控器 L2+R2+UP，再等 HumanlikeGait。
+
+        这条组合键会让 motion 把 HumanlikeGait 标记成 fallback body
+        control；之后表演结束才会回到 HumanlikeGait，而不是 AMPGait，手臂
+        不会放下。SDK 没有对应 API，只能走 /remote_controller_state。
+        """
+        st = self._require_status()
+        if st["mode_id"] != 2:
+            raise RobotError(
+                "state_not_allowed",
+                f"lion mode requires kWalking, now {st['mode']}",
+                st,
+            )
+        self._guard_motion("state:lion")
+        if st["body_id"] == 3:  # already HumanlikeGait
+            self._lion_phase = "move"
+            return {"state": "lion", "robot": st}
+        _remote_injector().press_lion_mode()
+
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            st = self._require_status()
+            if st["mode_id"] != 2:
+                raise RobotError("not_walking", f"left walking mode: {st['mode']}", st)
+            if st["body_id"] == 3:  # BodyControl.kHumanlikeGait
+                self._lion_phase = "move"
+                return {"state": "lion", "robot": st}
+            time.sleep(0.1)
+        raise RobotError(
+            "lion_mode_timeout",
+            "remote L2+R2+UP did not switch body to HumanlikeGait",
+            st,
+        )
+
     def state(self, name: str) -> Dict[str, Any]:
+        if name == "lion":
+            return self.enter_lion_mode()
         target = TARGET_MODE.get(name)
         if target is None:
             raise RobotError("unknown_state", f"unknown state {name!r}")
