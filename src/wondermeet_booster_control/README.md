@@ -43,7 +43,13 @@ payload 遵循平台的 `wondermeet.control.v1`：
   映射到 config 里的 `limits.vx/vy/vyaw`；只允许在 `kWalking` 执行
 - `stop`: 零速；非行走模式 no-op；**安全动作，不受 safe_mode 限制**，也不检查 TTL/sequence
 - `state`: `command.state` = `lock | stand | unlock`（`crouch` 平台允许但 K1 未接入）
-- `action`: `command.action_id` = `get-up | handshake | wave | kick`
+- `action`: `command.action_id` =
+  `get-up | handshake | wave | cancel | lion-prepare | lion-walk | lion-show-1 | lion-show-2`
+- 舞狮：`lion-prepare` 从 `kWalking` 进入舞狮准备姿态（body=13）；`lion-walk`
+  只能从舞狮准备/行走进入；`lion-show-1/2` 只能从舞狮准备/行走进入，对应
+  `LionDanceStart(1/2)`。表演是一次性动作，播完会自己退回普通行走；bridge 的
+  watcher 看到 body 从 13 变走后会调 `LionDanceMove(True)` 自动回到舞狮行走。
+  `cancel` 与急停会退出舞狮表演（回普通行走），状态切换会先退出舞狮
 - TTL：move 0.8 s、state 30 s、stop 5 s、action 10 s；`stop` 过期仍执行
 - 同一 session 内 `sequence` 必须递增；新 session 会顶掉旧 session，旧 session 的
   move/state 被拒（`stale_session`），但旧 session 的 stop 仍执行
