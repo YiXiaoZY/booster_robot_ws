@@ -39,9 +39,11 @@ BODY_LION_PREPARE = 13  # BodyControl.kLionDancePreparePose
 # LionDanceStart 的 dance_idx：平台只暴露“表演 1/2”，SDK 没有枚举名。
 LION_DANCE_IDS = {"lion-show-1": 1, "lion-show-2": 2}
 # 表演时长（秒）。LionDanceStart 一次播完会自行退出 TrajTrack，SDK 没有完成
-# 事件；实测表演 1 约 31.3s。watcher 从 31.3s 开始直接尝试重挂舞狮行走，
-# 不预先走 prepare（prepare 会先松手，用户要求手臂全程不放下）。
-LION_SHOW_SECONDS = {"lion-show-1": 31.3, "lion-show-2": 31.3}
+# 事件；实测表演 1 约 31.3s、表演 2 约 40.0s。watcher 从预计结束时间开始
+# 直接尝试重挂舞狮行走，不预先走 prepare（prepare 会先松手，用户要求手臂
+# 全程不放下）。重试窗口覆盖实测误差，不能把表演 1 的 31.3s 套用到表演 2。
+LION_SHOW_SECONDS = {"lion-show-1": 31.3, "lion-show-2": 40.0}
+LION_RESUME_RETRY_SECONDS = 2.0
 
 # 头部俯仰（Head_Pitch 关节）；负值抬头、正值低头，限位来自 robot_config.yaml。
 HEAD_PITCH_MIN = -0.2967
@@ -273,7 +275,7 @@ class Robot:
         if st["mode_id"] != 2:
             return {"resumed": False, "reason": "not_walking", "state": st}
 
-        deadline = time.time() + 1.2
+        deadline = time.time() + LION_RESUME_RETRY_SECONDS
         last_error: Optional[RobotError] = None
         while time.time() < deadline:
             st = self._require_status()
@@ -443,7 +445,14 @@ class Robot:
                 "lion": self.cancel_lion(quiet=True),
             }
         # 动作前先零速；get-up 在阻尼态是 no-op。
-        self.stop()
+        # 舞狮动作不能走 stop()：stop 会 cancel_lion 并松手，手臂会放下。
+        # 这里只做零速，保留舞狮 phase，交给 _lion_action 判断。
+        if name.startswith("lion-"):
+            st = self._require_status()
+            if st["mode_id"] == 2:
+                self._client_attr("MoveCommand")(0.0, 0.0, 0.0)
+        else:
+            self.stop()
         st = self._require_status()
         if st["mode_id"] not in allowed_modes[name]:
             raise RobotError("state_not_allowed", f"action {name} not allowed in {st['mode']}", st)
@@ -488,6 +497,14 @@ class Robot:
             return
         if name == "lion-walk":
             if not prepared:
+                if self._lion_phase == "show":
+                    # 表演刚结束、watcher 还没接回时，允许直接重挂；
+                    # 仍在表演中会被 SDK 拒绝，再退回原来的准备提示。
+                    try:
+                        self.resume_lion_walk()
+                        return
+                    except RobotError:
+                        pass
                 raise RobotError(
                     "state_not_allowed",
                     "run lion-prepare first: 舞狮行走必须从舞狮准备进入",
