@@ -7,7 +7,8 @@
 
 - 机器人：Booster K1（本机为 K1-002，`192.168.1.127`，Ubuntu 22.04 / ROS 2 Humble）。
 - 平台：`http://192.168.1.128:8000`；MQTT broker：`192.168.1.128:1883`。
-- 另一台 K1-001 在 `192.168.1.126`；不要混用设备号。
+- 另一台 K1-001 在 `192.168.1.126`；不要混用设备号。部署到新的 K1-00X 见
+  `DEPLOY_K1-001.md` §12（`deploy/install.sh <编号>` 一键搞定）。
 - 机器人控制走 `lo` 上的 DDS：K1 的 `fastdds_profile.xml` 只放行 `127.0.0.1` 和
   `192.168.127.101`，所以 `control.yaml` 里 `sdk.iface` 必须是 `lo`。从
   `wlP1p1s0` 或 `enP8p1s0` 上直接 `ChannelFactory.Init` 会找不到 loco service。
@@ -99,6 +100,8 @@ tail -f logs/bringup.log
   **NV12 544x448**，源约 20fps，不是 UVC/CompressedImage。
 - 相机桥：NV12 → BGR → JPEG（默认 q70）→ `POST /api/v1/robots/K1-002/camera/frames`，
   header `X-Bridge-Token` / `X-Device-Number`；平台 MJPEG 默认 10fps。
+  平台请求超时 `platform.timeout_seconds` 默认 **1.0 s**（0.3 在 Wi-Fi 抖动下会 ConnectTimeout）；
+  发送线程异步、队列丢旧帧，不会因为平台慢而卡住相机。
 - 平台状态/快照/流接口：`GET .../camera`、`.../camera/snapshot`、`.../camera/stream`。
 - 机器人 damping 时相机画面可能是黑帧/贴地，属正常。
 
@@ -122,6 +125,16 @@ python3 -m pytest src/wondermeet_booster_control/tests -q
   `run_bringup.sh` 里的环境。
 - 平台部署在 `.128`，本仓库只负责机器人侧；平台代码改动需要单独部署。
 - 改 `/opt/booster` 下的运动配置属于厂商文件，必须备份并记录改了什么。
+- **无线网卡会崩**：K1 的 Intel AX210（`wlP1p1s0`）偶发
+  `iwlwifi 0001:01:00.0: Microcode SW error detected`（12-10 前已复现 5 次/三周），
+  之后 NetworkManager 显式断开且不会自己重连，桥进程还活着但整机离线。已装 user 级
+  `wondermeet-wifi-watchdog.timer`（30 s 一查，`deploy/wifi-watchdog.sh`，见 DEPLOY §6.5）；
+  反复出现优先改有线或换网卡模块。
+- journald 默认不持久化：`journalctl -b -1` 查不到上次开机，异常重启只能看
+  `/var/log/kern.log`、`/var/log/syslog`；按 DEPLOY §6.6 开
+  `Storage=persistent` 才能复盘。
+- 重启瞬间相机节点偶发一次 OpenCV（libgfortran）段错误，`/var/crash/core.python3.*`，
+  `Restart=always` 5 s 内自愈（`NRestarts=1`），属正常，无需处理。
 
 ## Git
 

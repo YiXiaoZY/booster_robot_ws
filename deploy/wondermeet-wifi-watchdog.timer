@@ -1,0 +1,11 @@
+[Unit]
+Description=Run WonderMeet Wi-Fi watchdog every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=wondermeet-wifi-watchdog.service
+
+[Install]
+WantedBy=timers.target

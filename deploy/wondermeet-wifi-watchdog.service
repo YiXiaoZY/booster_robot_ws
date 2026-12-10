@@ -1,0 +1,11 @@
+[Unit]
+Description=WonderMeet Wi-Fi watchdog (reconnect after iwlwifi firmware crash)
+After=network.target
+
+[Service]
+Type=oneshot
+Environment=WIFI_IFACE=wlP1p1s0
+Environment=WIFI_PROFILE=KJG-5G
+Environment=WIFI_GATEWAY=192.168.1.1
+Environment=WIFI_PLATFORM=192.168.1.128
+ExecStart=/usr/bin/env bash %h/booster_robot_ws/deploy/wifi-watchdog.sh

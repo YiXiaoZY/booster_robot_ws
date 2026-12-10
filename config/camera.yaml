@@ -1,7 +1,7 @@
 device_number: K1-002
 platform:
   base_url: http://192.168.1.128:8000
-  timeout_seconds: 0.3
+  timeout_seconds: 1.0
 camera:
   # raw 流由 mipi_cam 直发，约 30fps；head/rgb 由 StereoNetNode 转出，只有约 20fps。
   topic: /boostercamera/head/raw/rgb

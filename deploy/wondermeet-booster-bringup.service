@@ -1,0 +1,23 @@
+[Unit]
+Description=WonderMeet Booster K1 bringup (telemetry + control + camera)
+Documentation=file:///home/booster/booster_robot_ws/README.md
+# 机器人网络就绪后再启动；ROS 侧话题由 booster 系统服务提供，若尚未就绪由 Restart 兜底
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/booster/booster_robot_ws
+# 给厂家 booster-daemon / rpc_bridge 一点启动时间，失败时由 Restart 自动重试
+ExecStartPre=/bin/sleep 5
+ExecStart=/bin/bash /home/booster/booster_robot_ws/run_bringup.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=append:/home/booster/booster_robot_ws/logs/bringup.log
+StandardError=append:/home/booster/booster_robot_ws/logs/bringup.log
+
+[Install]
+WantedBy=default.target
